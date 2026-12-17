@@ -1,0 +1,6 @@
+{
+  "name": "DevFusion: Alex Morgan Portfolio",
+  "description": "Full-stack developer portfolio showcasing web engineering services, technical expertise, recent software projects, client testimonials, and project inquiry tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -20,6 +20,8 @@ import type { AdminSession } from './components/admin/AdminAuthView';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { DEFAULT_SITE_CONTENT } from './types/cms';
 import type { PostItem, ProjectItem, ServiceItem, SiteContent } from './types/cms';
+import { subscribeToSiteContent } from './lib/firestoreSync';
+import type { FirebaseSyncStatus } from './lib/firestoreSync';
 
 const TRACKED_SECTIONS = ['home', 'about', 'services', 'skills', 'projects', 'posts', 'testimonials', 'contact'];
 
@@ -38,18 +40,43 @@ export default function App() {
   const [resumeOpen, setResumeOpen] = useState(false);
   const [preselectedProjectType, setPreselectedProjectType] = useState<string>('');
 
+  const [firebaseStatus, setFirebaseStatus] = useState<FirebaseSyncStatus>({
+    state: 'connecting',
+    message: 'Connecting to Firebase Firestore...',
+    lastSyncedAt: null,
+  });
+
   useEffect(() => {
     let mounted = true;
+    let receivedRemote = false;
+
     fetch('/api/site-content')
       .then((res) => (res.ok ? res.json() : DEFAULT_SITE_CONTENT))
       .then((data: SiteContent) => {
-        if (mounted && data && data.brand && data.hero) {
+        if (mounted && !receivedRemote && data && data.brand && data.hero) {
           setSiteContent(data);
         }
       })
       .catch(() => {});
+
+    const unsubscribe = subscribeToSiteContent(
+      (remoteContent, hasRemoteDocs) => {
+        if (!mounted) return;
+        if (hasRemoteDocs) {
+          receivedRemote = true;
+          setSiteContent(remoteContent);
+        }
+      },
+      (status) => {
+        if (mounted) {
+          setFirebaseStatus(status);
+        }
+      },
+    );
+
     return () => {
       mounted = false;
+      unsubscribe();
     };
   }, []);
 
@@ -118,6 +145,8 @@ export default function App() {
       <AdminPanel
         session={adminSession}
         siteContent={siteContent}
+        firebaseStatus={firebaseStatus}
+        onFirebaseStatusChange={setFirebaseStatus}
         onContentSaved={(updated) => setSiteContent(updated)}
         onSessionUpdate={(updatedSession) => setAdminSession(updatedSession)}
         onSignOut={() => setAdminSession(null)}

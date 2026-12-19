@@ -1,0 +1,77 @@
+{
+  "entities": {
+    "SiteSection": {
+      "title": "SiteSection",
+      "description": "A modular section document stored inside siteConfig (brand, hero, about, servicesSection, skillsSection, projectsSection, postsSection, testimonialsSection, contact).",
+      "type": "object",
+      "properties": {
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the section was last saved."
+        }
+      }
+    },
+    "Inquiry": {
+      "title": "Inquiry",
+      "description": "A client inquiry submitted via the portfolio contact form.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Unique inquiry identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Sender full name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 140,
+          "description": "Sender email address."
+        },
+        "projectType": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Selected project category."
+        },
+        "budgetRange": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Selected budget range."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Project inquiry message body."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "read", "replied"],
+          "description": "Triage status for the inquiry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when the inquiry was created."
+        }
+      },
+      "required": ["id", "name", "email", "message", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/siteConfig/{sectionId}": {
+      "schema": { "$ref": "#/entities/SiteSection" },
+      "description": "Publicly readable portfolio CMS sections editable by the site administrator."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/Inquiry" },
+      "description": "Client inquiries created from the public contact form and reviewed in the Admin Panel."
+    }
+  }
+}

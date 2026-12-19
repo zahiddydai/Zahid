@@ -2,6 +2,7 @@ import {
   Briefcase,
   Check,
   Code2,
+  Database,
   ExternalLink,
   FileText,
   FolderKanban,
@@ -13,6 +14,7 @@ import {
   MessageSquareQuote,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
@@ -32,6 +34,15 @@ import type {
   TechTile,
   TestimonialItem,
 } from '../../types/cms';
+import { FIREBASE_PROJECT_ID } from '../../lib/firebase';
+import {
+  deleteInquiryFromFirestore,
+  loadInquiriesFromFirestore,
+  pushFullSiteContentToFirestore,
+  saveSiteContentToFirestore,
+  updateInquiryStatusInFirestore,
+} from '../../lib/firestoreSync';
+import type { FirebaseSyncStatus } from '../../lib/firestoreSync';
 import type { AdminSession } from './AdminAuthView';
 import { ImageUploadField } from './ImageUploadField';
 
@@ -52,6 +63,8 @@ type AdminTab =
 interface AdminPanelProps {
   session: AdminSession;
   siteContent: SiteContent;
+  firebaseStatus: FirebaseSyncStatus;
+  onFirebaseStatusChange: (status: FirebaseSyncStatus) => void;
   onContentSaved: (updated: SiteContent) => void;
   onSessionUpdate: (session: AdminSession) => void;
   onSignOut: () => void;
@@ -65,6 +78,8 @@ const LABEL_CLASS = 'block text-xs font-medium text-slate-300 mb-1.5';
 export function AdminPanel({
   session,
   siteContent,
+  firebaseStatus,
+  onFirebaseStatusChange,
   onContentSaved,
   onSessionUpdate,
   onSignOut,
@@ -74,9 +89,11 @@ export function AdminPanel({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [draft, setDraft] = useState<SiteContent>(siteContent);
   const [saving, setSaving] = useState(false);
-  const [saveBanner, setSaveBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null,
-  );
+  const [syncingFirebase, setSyncingFirebase] = useState(false);
+  const [saveBanner, setSaveBanner] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
   const [inquiries, setInquiries] = useState<InquiryItem[]>([]);
   const [inquiriesLoading, setInquiriesLoading] = useState(false);
   const [inquiryFilter, setInquiryFilter] = useState<'all' | 'new' | 'read' | 'replied'>('all');
@@ -99,17 +116,39 @@ export function AdminPanel({
   const loadInquiries = useCallback(async () => {
     setInquiriesLoading(true);
     try {
-      const res = await fetch('/api/inquiries', {
-        headers: { Authorization: `Bearer ${session.token}` },
-      });
-      if (res.status === 401) {
-        onSignOut();
-        return;
+      const [fbResult, apiResult] = await Promise.allSettled([
+        loadInquiriesFromFirestore(),
+        fetch('/api/inquiries', {
+          headers: { Authorization: `Bearer ${session.token}` },
+        }),
+      ]);
+
+      let apiItems: InquiryItem[] = [];
+      if (apiResult.status === 'fulfilled') {
+        if (apiResult.value.status === 401) {
+          onSignOut();
+          return;
+        }
+        if (apiResult.value.ok) {
+          apiItems = (await apiResult.value.json()) as InquiryItem[];
+        }
       }
-      if (res.ok) {
-        const data = (await res.json()) as InquiryItem[];
-        setInquiries(data);
+
+      const fbItems =
+        fbResult.status === 'fulfilled' && fbResult.value.ok ? fbResult.value.items : [];
+
+      // Merge Firestore and local backup inquiries by id, newest first.
+      const byId = new Map<string, InquiryItem>();
+      for (const item of apiItems) {
+        byId.set(item.id, item);
       }
+      for (const item of fbItems) {
+        byId.set(item.id, item);
+      }
+      const merged = Array.from(byId.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      );
+      setInquiries(merged);
     } finally {
       setInquiriesLoading(false);
     }
@@ -139,8 +178,22 @@ export function AdminPanel({
       if (!res.ok) {
         throw new Error(data.error || 'Failed to save website changes.');
       }
+
+      const fbSave = await saveSiteContentToFirestore(data, siteContent);
+      onFirebaseStatusChange(fbSave.status);
       onContentSaved(data);
-      setSaveBanner({ type: 'success', text: 'All website changes published live.' });
+
+      if (fbSave.ok) {
+        setSaveBanner({
+          type: 'success',
+          text: 'All website changes saved and synced live to Firebase Firestore.',
+        });
+      } else {
+        setSaveBanner({
+          type: 'warning',
+          text: `Saved locally, but Firebase sync paused: ${fbSave.status.message}`,
+        });
+      }
     } catch (err) {
       setSaveBanner({
         type: 'error',
@@ -148,6 +201,28 @@ export function AdminPanel({
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleManualFirebaseSync = async () => {
+    setSyncingFirebase(true);
+    setSaveBanner(null);
+    try {
+      const result = await pushFullSiteContentToFirestore(draft);
+      onFirebaseStatusChange(result.status);
+      if (result.ok) {
+        setSaveBanner({
+          type: 'success',
+          text: `All site sections pushed to Firebase project ${FIREBASE_PROJECT_ID}.`,
+        });
+      } else {
+        setSaveBanner({
+          type: 'error',
+          text: result.status.message,
+        });
+      }
+    } finally {
+      setSyncingFirebase(false);
     }
   };
 
@@ -165,7 +240,16 @@ export function AdminPanel({
       const data = (await res.json()) as SiteContent;
       setDraft(data);
       onContentSaved(data);
-      setSaveBanner({ type: 'success', text: 'Website content restored to defaults.' });
+
+      const fbReset = await pushFullSiteContentToFirestore(data);
+      onFirebaseStatusChange(fbReset.status);
+
+      setSaveBanner({
+        type: fbReset.ok ? 'success' : 'warning',
+        text: fbReset.ok
+          ? 'Website content restored to defaults and synced to Firebase.'
+          : `Restored locally. Firebase sync paused: ${fbReset.status.message}`,
+      });
     } catch (err) {
       setSaveBanner({
         type: 'error',
@@ -177,25 +261,31 @@ export function AdminPanel({
   };
 
   const handleInquiryStatus = async (id: string, status: InquiryItem['status']) => {
-    const res = await fetch(`/api/inquiries/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.token}`,
-      },
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
+    const [fbOk, apiRes] = await Promise.all([
+      updateInquiryStatusInFirestore(id, status),
+      fetch(`/api/inquiries/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ status }),
+      }).catch(() => null),
+    ]);
+    if (fbOk || (apiRes && apiRes.ok)) {
       setInquiries((prev) => prev.map((item) => (item.id === id ? { ...item, status } : item)));
     }
   };
 
   const handleDeleteInquiry = async (id: string) => {
-    const res = await fetch(`/api/inquiries/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${session.token}` },
-    });
-    if (res.ok) {
+    const [fbOk, apiRes] = await Promise.all([
+      deleteInquiryFromFirestore(id),
+      fetch(`/api/inquiries/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${session.token}` },
+      }).catch(() => null),
+    ]);
+    if (fbOk || (apiRes && apiRes.ok)) {
       setInquiries((prev) => prev.filter((item) => item.id !== id));
     }
   };
@@ -435,7 +525,9 @@ export function AdminPanel({
               className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
                 saveBanner.type === 'success'
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  : saveBanner.type === 'warning'
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
               }`}
             >
               <span>{saveBanner.text}</span>
@@ -473,6 +565,44 @@ export function AdminPanel({
                     {unreadInquiriesCount}
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded-2xl border border-white/8 bg-[#121620] p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/10 text-amber-400">
+                    <Database className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-white">
+                        Firebase Database Sync
+                      </span>
+                      <span className="text-xs text-slate-400">· {FIREBASE_PROJECT_ID}</span>
+                    </div>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        firebaseStatus.state === 'synced'
+                          ? 'text-emerald-300'
+                          : firebaseStatus.state === 'permission-denied' ||
+                              firebaseStatus.state === 'error'
+                            ? 'text-amber-300'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {firebaseStatus.message}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleManualFirebaseSync}
+                  disabled={syncingFirebase}
+                  className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingFirebase ? 'animate-spin' : ''}`} />
+                  <span>{syncingFirebase ? 'Syncing...' : 'Sync to Firebase'}</span>
+                </button>
               </div>
 
               <div className="rounded-2xl border border-white/8 bg-[#121620] p-6 space-y-4">

@@ -1,6 +1,7 @@
 import { ArrowRight, Check, Clock, Copy, Mail, MapPin, Phone } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
 import type { ContactConfig } from '../types/cms';
+import { submitInquiryToFirestore } from '../lib/firestoreSync';
 
 interface ContactSectionProps {
   contact: ContactConfig;
@@ -45,22 +46,35 @@ export function ContactSection({ contact, preselectedProjectType }: ContactSecti
 
     setError('');
     setSubmitting(true);
+    const inquiryId = `inq-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const payload = {
+      id: inquiryId,
+      name: name.trim(),
+      email: email.trim(),
+      projectType,
+      budgetRange,
+      message: message.trim(),
+    };
+
     try {
-      const res = await fetch('/api/inquiries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim(),
-          projectType,
-          budgetRange,
-          message: message.trim(),
+      const [firebaseResult, apiResult] = await Promise.allSettled([
+        submitInquiryToFirestore(payload),
+        fetch('/api/inquiries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
         }),
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || 'Could not submit inquiry.');
+      ]);
+
+      const firebaseOk = firebaseResult.status === 'fulfilled' && firebaseResult.value.ok;
+      const apiOk = apiResult.status === 'fulfilled' && apiResult.value.ok;
+
+      if (!firebaseOk && !apiOk) {
+        const fbErr =
+          firebaseResult.status === 'fulfilled' ? firebaseResult.value.error : undefined;
+        throw new Error(fbErr || 'Could not submit inquiry right now.');
       }
+
       setSubmitted(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send message right now.');

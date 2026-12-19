@@ -9,6 +9,56 @@ interface ImageUploadFieldProps {
 }
 
 const ALLOWED_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_INLINE_DATA_URL_LENGTH = 420_000;
+
+function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : '';
+      if (!src) {
+        reject(new Error('Empty image data.'));
+        return;
+      }
+
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const maxDim = 960;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const scale = maxDim / Math.max(width, height);
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(src);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const mime = file.type === 'image/png' ? 'image/png' : 'image/webp';
+        let dataUrl = canvas.toDataURL(mime, 0.82);
+        if (dataUrl.length > MAX_INLINE_DATA_URL_LENGTH) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        }
+        if (dataUrl.length > MAX_INLINE_DATA_URL_LENGTH) {
+          reject(new Error('Image is still too large for Firestore sync. Use a smaller image or an https:// URL.'));
+          return;
+        }
+        resolve(dataUrl);
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export function ImageUploadField({
   label,
@@ -18,27 +68,31 @@ export function ImageUploadField({
 }: ImageUploadFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
+  const [processing, setProcessing] = useState(false);
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (!ALLOWED_MIME.has(file.type)) {
       setError('Please select a PNG, JPG, or WebP image.');
       return;
     }
-    if (file.size > 1_200_000) {
-      setError('Image size must be under 1.2 MB.');
+    if (file.size > 4_000_000) {
+      setError('Image size must be under 4 MB.');
       return;
     }
+
     setError('');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onChange(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    setProcessing(true);
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      onChange(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to process image.');
+    } finally {
+      setProcessing(false);
+    }
   };
 
   return (
@@ -84,11 +138,12 @@ export function ImageUploadField({
             />
             <button
               type="button"
+              disabled={processing}
               onClick={() => inputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#171C28] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-500/40 hover:text-amber-300"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#171C28] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
             >
               <Upload className="h-3.5 w-3.5" />
-              <span>Upload Image</span>
+              <span>{processing ? 'Optimizing...' : 'Upload Image'}</span>
             </button>
             {value && (
               <button
